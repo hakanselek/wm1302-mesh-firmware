@@ -30,18 +30,16 @@ static uint32_t halFrequency(float freqMhz)
 }
 
 // Must run before RadioInterface sees the setting: it would replace an unset power by the region's limit.
-static void resolvePower()
+static void setPower(int8_t dbm)
 {
-    const int8_t requested = config.lora.tx_power;
-    config.lora.tx_power = WmPower::resolve(requested);
-    if (requested > WmPower::MAX_DBM)
-        LOG_WARN("SX1302: %d dBm is above the supported %d dBm; using the default %d dBm", requested, WmPower::MAX_DBM,
-                 WmPower::DEFAULT_DBM);
+    if (config.lora.tx_power > WmPower::MAX_DBM)
+        LOG_WARN("SX1302: %d dBm is above the supported %d dBm; using %d dBm", config.lora.tx_power, WmPower::MAX_DBM, dbm);
+    config.lora.tx_power = dbm;
 }
 
 bool SX1302Interface::init()
 {
-    resolvePower();
+    setPower(WmPower::resolveSaved(config.lora.tx_power));
     RadioInterface::init();
     // Always keep the interface: without one, a node whose settings this radio can't use could not be fixed from the app.
     applyConfig();
@@ -50,7 +48,7 @@ bool SX1302Interface::init()
 
 bool SX1302Interface::reconfigure()
 {
-    resolvePower(); // not deferred: the caller saves the settings next
+    setPower(WmPower::resolve(config.lora.tx_power)); // not deferred: the caller saves the settings next
     pendingConfig = true;
     return true;
 }

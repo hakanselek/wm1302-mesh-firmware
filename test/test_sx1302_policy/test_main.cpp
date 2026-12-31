@@ -2,8 +2,8 @@
 // lib/SX1302/src/wm1302_policy.h, and wm_parse_frame() in lib/SX1302/src/wm1302_frame.h.
 //
 // Why this behavior is required:
-// - A node must not use the module's full power unless its owner asked for it. Meshtastic fills an unset power with the
-//   region's limit, 27 or 30 dBm, and saves it, so such a value says nothing about what the owner wants.
+// - A node must not go to the module's full power by itself. Earlier firmware saved the region's limit, 27 or 30 dBm, when no
+//   power was chosen, so found at boot such a value means nothing. Set on a running node it is the owner asking for the most.
 // - EU 869.4-869.65 MHz allows 10% duty cycle over an hour. The driver must hold that bound in every window by itself, and
 //   must not hold more than that: a per-packet holdoff makes acknowledgements and relays late enough to be useless.
 // - The node is unattended. After a fault the concentrator must always be retried, whatever happened before.
@@ -28,17 +28,22 @@ static constexpr int64_t HOUR = 3600 * SECOND;
 void setUp(void) {}
 void tearDown(void) {}
 
-static void test_power_nobody_chose_is_the_default()
+static void test_power_set_by_the_owner_is_used_up_to_26_dbm()
 {
-    for (int requested : {0, 27, 30, 127})
-        TEST_ASSERT_EQUAL_INT8(17, WmPower::resolve(requested));
-}
-
-static void test_power_chosen_by_the_owner_is_kept()
-{
+    TEST_ASSERT_EQUAL_INT8(17, WmPower::resolve(0));
     for (int requested = 1; requested <= 26; requested++)
         TEST_ASSERT_EQUAL_INT8(requested, WmPower::resolve(requested));
+    for (int requested : {27, 30, 127})
+        TEST_ASSERT_EQUAL_INT8(26, WmPower::resolve(requested));
     TEST_ASSERT_EQUAL_INT8(-9, WmPower::resolve(-9)); // too low to transmit with, but never raised
+}
+
+static void test_power_saved_by_earlier_firmware_is_not_a_choice()
+{
+    for (int saved : {0, 27, 30, 127})
+        TEST_ASSERT_EQUAL_INT8(17, WmPower::resolveSaved(saved));
+    for (int saved = 1; saved <= 26; saved++)
+        TEST_ASSERT_EQUAL_INT8(saved, WmPower::resolveSaved(saved));
 }
 
 static void test_duty_never_exceeds_ten_percent_of_any_hour()
@@ -176,8 +181,8 @@ void setup()
 {
     initializeTestEnvironment();
     UNITY_BEGIN();
-    RUN_TEST(test_power_nobody_chose_is_the_default);
-    RUN_TEST(test_power_chosen_by_the_owner_is_kept);
+    RUN_TEST(test_power_set_by_the_owner_is_used_up_to_26_dbm);
+    RUN_TEST(test_power_saved_by_earlier_firmware_is_not_a_choice);
     RUN_TEST(test_duty_never_exceeds_ten_percent_of_any_hour);
     RUN_TEST(test_duty_allows_back_to_back_packets);
     RUN_TEST(test_recovery_backs_off_and_never_gives_up);

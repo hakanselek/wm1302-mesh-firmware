@@ -15,8 +15,12 @@ struct WmPower {
     static constexpr int8_t DEFAULT_DBM = 17;
     static constexpr int8_t MAX_DBM = 26;
 
-    // Meshtastic fills an unset power with the region's limit (27 or 30 dBm), so a value above MAX_DBM is not a choice either.
-    static constexpr int8_t resolve(int8_t requested) { return requested == 0 || requested > MAX_DBM ? DEFAULT_DBM : requested; }
+    static constexpr int8_t resolve(int8_t requested)
+    {
+        return requested == 0 ? DEFAULT_DBM : requested > MAX_DBM ? MAX_DBM : requested;
+    }
+    // Earlier firmware saved the region's limit (27 or 30 dBm) when no power was chosen, so at boot that is not a choice.
+    static constexpr int8_t resolveSaved(int8_t saved) { return saved > MAX_DBM ? DEFAULT_DBM : resolve(saved); }
 };
 
 // 10% duty cycle over any one-hour window: 36 s of burst + 9% refill (324 s/h) can never exceed 360 s.

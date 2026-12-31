@@ -58,12 +58,13 @@ Open the serial port at 115200 baud. These lines tell you how the radio is doing
 | `channel check radio (SX1262) does not answer`   | Receive only: check the SX1262's BUSY, RESET and CS wiring |
 | `only region EU_868 is supported; radio stopped` | Set the region to EU_868                                   |
 | `is below the supported 12 dBm; receive only`    | Raise the transmit power to 12 dBm or more                 |
-| `is above the supported 26 dBm`                  | The default of 17 dBm is used instead                      |
+| `is above the supported 26 dBm; using ...`       | The line ends with the power used instead                  |
 
 ## Limits
 
 - EU_868 only (869.4 to 869.65 MHz), with any of its presets.
-- 12 to 26 dBm transmit power, 17 dBm by default. Change it in the app's LoRa settings or with `meshtastic --set lora.tx_power 26`. 0 or a value above 26 gives the default, and below 12 dBm the node only receives.
+- 12 to 26 dBm transmit power, 17 dBm by default. Change it in the app's LoRa settings or with `meshtastic --set lora.tx_power 26`. A higher value gives 26, 0 gives the default, and below 12 dBm the node only receives.
+- A power above 26 dBm that an earlier firmware left in the settings counts as not chosen, so an update never raises the power by itself.
 - The power levels are Semtech's reference values and have not been measured on this module. The band allows 500 mW e.r.p., so at 26 dBm use an antenna with at most 3 dBi gain.
 - One channel at a time. The node hears the preset it is set to, and it is not a LoRaWAN gateway.
 - At most 10% airtime in any hour, as the band requires.
