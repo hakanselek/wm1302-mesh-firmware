@@ -1,40 +1,86 @@
-<div align="center" markdown="1">
+# WM1302 mesh firmware
 
-<img src=".github/meshtastic_logo.png" alt="Meshtastic Logo" width="80"/>
-<h1>Meshtastic Firmware</h1>
+An unofficial, experimental fork of the [Meshtastic®](https://meshtastic.org) firmware that uses a WM1302 (SX1302) LoRa concentrator as its radio, driven by an ESP32.
 
-![GitHub release downloads](https://img.shields.io/github/downloads/meshtastic/firmware/total)
-[![CI](https://img.shields.io/github/actions/workflow/status/meshtastic/firmware/main_matrix.yml?branch=master&label=actions&logo=github&color=yellow)](https://github.com/meshtastic/firmware/actions/workflows/ci.yml)
-[![CLA assistant](https://cla-assistant.io/readme/badge/meshtastic/firmware)](https://cla-assistant.io/meshtastic/firmware)
-[![Fiscal Contributors](https://opencollective.com/meshtastic/tiers/badge.svg?label=Fiscal%20Contributors&color=deeppink)](https://opencollective.com/meshtastic/)
-[![Vercel](https://img.shields.io/static/v1?label=Powered%20by&message=Vercel&style=flat&logo=vercel&color=000000)](https://vercel.com?utm_source=meshtastic&utm_campaign=oss)
-[![MemBrowse](https://membrowse.com/badge.svg)](https://membrowse.com/public/meshtastic/firmware)
+This project is not affiliated with or endorsed by the Meshtastic project. For supported devices, use the [official firmware](https://github.com/meshtastic/firmware).
 
-<a href="https://trendshift.io/repositories/5524" target="_blank"><img src="https://trendshift.io/api/badge/repositories/5524" alt="meshtastic%2Ffirmware | Trendshift" style="width: 250px; height: 55px;" width="250" height="55"/></a>
+> [!WARNING]
+> Based on Meshtastic 2.8.4. This version builds for both boards below and was tested against a simulated module, but it has not been verified on real hardware yet.
 
-</div>
+## Hardware
 
-</div>
+- A WM1302 SPI module with its on-board SX1262
+- An ESP32 DevKit or a LOLIN32 Lite
 
-<div align="center">
-	<a href="https://meshtastic.org">Website</a>
-	-
-	<a href="https://meshtastic.org/docs/">Documentation</a>
-</div>
+Connect an antenna before you power the module.
 
-## Overview
+| Signal                      | LOLIN32 Lite | ESP32 DevKit |
+| --------------------------- | ------------ | ------------ |
+| SPI SCK                     | 18           | 18           |
+| SPI MISO                    | 19           | 19           |
+| SPI MOSI                    | 23           | 23           |
+| SX1302 CS                   | 27           | 27           |
+| SX1302 RESET                | 14           | 14           |
+| SX1262 CS                   | 26           | 26           |
+| SX1262 RESET                | 17           | 32           |
+| SX1262 BUSY                 | 16           | 33           |
+| I2C SDA, temperature sensor | 32           | 21           |
+| I2C SCL, temperature sensor | 33           | 22           |
 
-This repository contains the official device firmware for Meshtastic, an open-source LoRa mesh networking project designed for long-range, low-power communication without relying on internet or cellular infrastructure. The firmware supports various hardware platforms, including ESP32, nRF52, RP2040/RP2350, and Linux-based devices.
+The temperature sensor is optional. To use other pins, override the `WM1302_*` defines in [`wm1302_board.h`](lib/SX1302/src/wm1302_board.h) with build flags, for example `-D WM1302_CS=5`.
 
-Meshtastic enables text messaging, location sharing, and telemetry over a decentralized mesh network, making it ideal for outdoor adventures, emergency preparedness, and remote operations.
+## Build and flash
 
-### Get Started
+With [PlatformIO](https://platformio.org) installed:
 
-- 🔧 **[Building Instructions](https://meshtastic.org/docs/development/firmware/build)** - Learn how to compile the firmware from source.
-- ⚡ **[Flashing Instructions](https://meshtastic.org/docs/getting-started/flashing-firmware/)** - Install or update the firmware on your device.
+```bash
+git clone -b wm1302 https://github.com/MrBricker/wm1302-mesh-firmware.git
+cd wm1302-mesh-firmware
+pio run -e wm1302-ultra-lite -t upload
+```
 
-Join our community and help improve Meshtastic! 🚀
+| Target                                              | Use                                                                                      |
+| --------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `wm1302-ultra-lite`                                 | LOLIN32 Lite                                                                             |
+| `wm1302-ultra`                                      | ESP32 DevKit                                                                             |
+| `wm1302-ultra-lite-monitor`, `wm1302-ultra-monitor` | Receive only: logs frames on eight 125 kHz channels between 867.1 and 868.5 MHz, no mesh |
 
-## Stats
+After the first start, set the region to EU_868 in the Meshtastic app.
 
-![Alt](https://repobeats.axiom.co/api/embed/8025e56c482ec63541593cc5bd322c19d5c0bdcf.svg "Repobeats analytics image")
+## Serial log
+
+Open the serial port at 115200 baud. These lines tell you how the radio is doing:
+
+| Line                                             | Meaning                                                    |
+| ------------------------------------------------ | ---------------------------------------------------------- |
+| `SX1302: configure OK`                           | The concentrator is running                                |
+| `no concentrator answers on SPI`                 | Check the SPI wiring, CS, RESET and the module's power     |
+| `channel check radio (SX1262) does not answer`   | Receive only: check the SX1262's BUSY, RESET and CS wiring |
+| `only region EU_868 is supported; radio stopped` | Set the region to EU_868                                   |
+| `is below the supported 12 dBm; receive only`    | Raise the transmit power to 12 dBm or more                 |
+
+## Limits
+
+- EU_868 only (869.4 to 869.65 MHz), with any of its presets.
+- 12 to 17 dBm transmit power. A higher setting is reduced to 17 dBm; below 12 dBm the node only receives.
+- One channel at a time. The node hears the preset it is set to, and it is not a LoRaWAN gateway.
+- At most 10% airtime in any hour, as the band requires.
+- No transmission without a working SX1262, which checks that the channel is free before each packet.
+
+## Following the official releases
+
+The changes live on the `wm1302` branch, on top of an official release tag. To move to a newer release:
+
+```bash
+git remote add upstream https://github.com/meshtastic/firmware.git
+git fetch upstream --tags
+git merge <release-tag>
+```
+
+## License
+
+GPL-3.0, see [LICENSE](LICENSE). This is a modified version of the official Meshtastic firmware 2.8.4, changed since September 2026. The changes are the commits after tag `v2.8.4.518d1da`.
+
+`lib/SX1302` is based on Semtech's SX1302 HAL and keeps its [license](lib/SX1302/LICENSE.TXT).
+
+Meshtastic® is a registered trademark of Meshtastic LLC. Meshtastic software components are released under various licenses, see [GitHub](https://github.com/meshtastic) for details. No warranty is provided - use at your own risk.
