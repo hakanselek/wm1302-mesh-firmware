@@ -1,3 +1,4 @@
+#ifdef USE_SX1302 // the dependency finder also builds this library for boards without the module or an HSPI bus
 #include "wm1302_platform.h"
 #include "wm1302_board.h"
 #include <Arduino.h>
@@ -198,3 +199,4 @@ extern "C" int i2c_linuxdev_write(int fd, uint8_t a, uint8_t r, uint8_t d)
     uint8_t b[] = {r, d};
     return i2c_linuxdev_write_buffer(fd, a, b, 2);
 }
+#endif
