@@ -87,11 +87,17 @@ extern "C" void wm_wait_us(unsigned long us)
 }
 static bool auxReady()
 {
-    const int64_t deadline = esp_timer_get_time() + 100000;
+    delayMicroseconds(1); // BUSY rises up to 600 ns after CS
+    const int64_t begin = esp_timer_get_time();
     while (digitalRead(WM1302_AUX_BUSY)) {
-        if (esp_timer_get_time() >= deadline)
+        const int64_t waited = esp_timer_get_time() - begin;
+        if (waited >= 100000)
             return false;
-        delay(1);
+        // Ordinary commands take microseconds; only calibration and mode changes are worth a scheduler tick
+        if (waited < 200)
+            delayMicroseconds(2);
+        else
+            delay(1);
     }
     return true;
 }
@@ -141,6 +147,24 @@ extern "C" int wm_aux_command(uint8_t op, const uint8_t *tx, size_t tn, uint8_t 
             const unsigned code = (status >> 1) & 7;
             if (status != 0 && status != 255 && code != 3 && code != 4 && code != 5)
                 result = 0;
+        }
+    }
+    xSemaphoreGive(mutex);
+    return result;
+}
+extern "C" int wm_aux_irq(uint16_t *flags)
+{
+    if (!started || !flags || xSemaphoreTake(mutex, pdMS_TO_TICKS(1000)) != pdTRUE)
+        return -1;
+    int result = -1;
+    if (auxReady()) {
+        SpiFrame f = {};
+        f.b[0] = 0x12;
+        auxExchange(f, 4);
+        // The status byte in the same exchange proves both that the chip answers and that it is still receiving
+        if (f.b[1] != 0xff && ((f.b[1] >> 4) & 7) == 5) {
+            *flags = (uint16_t)f.b[2] << 8 | f.b[3];
+            result = 0;
         }
     }
     xSemaphoreGive(mutex);

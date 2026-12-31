@@ -104,8 +104,8 @@ bool WmRadio::start()
     const int64_t now = esp_timer_get_time();
     recovery.started(now);
     healthDue = now + HEALTH_CHECK_US;
-    auxFailures = 0;
-    auxDue = now;
+    rxErrors = 0;
+    auxDue = now; // auxFailures carries over: only an answer from the chip clears it
     serviceAux(now);
     return true;
 }
@@ -200,9 +200,15 @@ int WmRadio::receive(lgw_pkt_rx_s *p, uint8_t n)
     }
     serviceAux(now);
     int result = lgw_receive(n, p);
-    if (result < 0)
-        fault();
-    return result;
+    if (result >= 0) {
+        rxErrors = 0;
+        return result;
+    }
+    // One garbled SPI read is not worth a 2.7 s restart while the chip still holds its configuration.
+    if (++rxErrors < RX_ERRORS_TO_FAULT && configurationIntact())
+        return 0;
+    fault();
+    return -1;
 }
 uint32_t WmRadio::airtime(size_t size) const
 {
@@ -213,10 +219,13 @@ uint32_t WmRadio::airtime(size_t size) const
             999) /
            1000;
 }
+bool WmRadio::channelCheckFailing() const
+{
+    return started && profile.txEnabled && profile.channelCheck && !aux.ready() && auxFailures >= AUX_FAILURES_BLOCK_TX;
+}
 bool WmRadio::canTransmit() const
 {
-    return started && profile.txEnabled && !profile.monitor &&
-           (!profile.channelCheck || aux.ready() || auxFailures < AUX_FAILURES_BLOCK_TX);
+    return started && profile.txEnabled && !profile.monitor && !channelCheckFailing();
 }
 bool WmRadio::readyToSend(size_t size)
 {

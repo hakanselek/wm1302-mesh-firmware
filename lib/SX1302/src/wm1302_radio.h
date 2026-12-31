@@ -23,6 +23,7 @@ class WmRadio
 {
     static constexpr int64_t HEALTH_CHECK_US = 5000000;
     static constexpr uint8_t AUX_FAILURES_BLOCK_TX = 3;
+    static constexpr uint8_t RX_ERRORS_TO_FAULT = 5;
     WmProfile profile;
     bool started = false;
     bool transmitting = false;
@@ -31,6 +32,7 @@ class WmRadio
     int64_t healthDue = 0;
     int64_t auxDue = 0;
     uint8_t auxFailures = 0;
+    uint8_t rxErrors = 0;
     WmAux aux;
     WmRecovery recovery;
     WmDutyBudget duty; // outlives reconfiguration and recovery on purpose
@@ -60,6 +62,8 @@ class WmRadio
     bool readyToSend(size_t size);
     // False while this radio can only listen: by profile, or because the channel check hardware does not answer.
     bool canTransmit() const;
+    // The channel check chip has stopped answering, so transmission is blocked although it is wanted.
+    bool channelCheckFailing() const;
     bool active() const { return started; }
     uint32_t airtime(size_t size) const;
     static bool valid(const WmProfile &p);

@@ -15,6 +15,7 @@ class SX1302Interface : public RadioInterface, private concurrency::OSThread
     MeshPacketQueue queue{MAX_TX_QUEUE};
     lgw_pkt_rx_s rx[4];
     bool pendingConfig = false;
+    bool channelCheckFailing = false;
     meshtastic_MeshPacket *scheduledPacket = nullptr;
     uint32_t scheduledAt = 0;
 

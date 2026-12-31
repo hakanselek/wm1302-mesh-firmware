@@ -56,14 +56,14 @@ bool WmAux::begin(uint32_t frequency, uint8_t sf, uint8_t bandwidth, uint8_t cod
 }
 bool WmAux::poll(int64_t now)
 {
-    uint8_t irq[2] = {0, 0};
-    if (!started || wm_aux_command(0x12, nullptr, 0, irq, 2)) {
+    uint16_t flags = 0;
+    if (!started || wm_aux_irq(&flags)) {
         started = false;
         return false;
     }
-    const uint16_t flags = ((uint16_t)irq[0] << 8 | irq[1]) & WmRxWatch::ALL;
-    if (!flags)
+    if (!(flags & WmRxWatch::ALL))
         return true;
+    const uint8_t irq[] = {(uint8_t)(flags >> 8), (uint8_t)flags};
     if (!command(0x02, irq, 2)) {
         started = false;
         return false;
@@ -85,10 +85,6 @@ int WmAux::assess(int64_t now)
         return -1;
     if (watch.busy(now))
         return 0;
-    if (!receiving()) {
-        started = false;
-        return -1;
-    }
     peakDbm = -128;
     for (unsigned i = 0; i < 6; ++i) {
         uint8_t rssi = 0;

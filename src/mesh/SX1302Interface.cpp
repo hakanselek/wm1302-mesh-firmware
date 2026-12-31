@@ -25,7 +25,8 @@ static uint8_t halBandwidth(float bwKhz)
 
 static uint32_t halFrequency(float freqMhz)
 {
-    return (uint32_t)(freqMhz * 1000.0 + 0.5) * 1000; // Recover kHz grid from float MHz storage.
+    // Undo the float MHz storage. 125 kHz slots sit on half kHz (869.5875 MHz), so a whole-kHz grid would leave the band.
+    return (uint32_t)(freqMhz * 10000.0 + 0.5) * 100;
 }
 
 bool SX1302Interface::init()
@@ -221,6 +222,14 @@ int32_t SX1302Interface::runOnce()
     for (int i = 0; i < n; i++)
         receivePacket(rx[i]);
 
+    if (radio.channelCheckFailing() != channelCheckFailing) {
+        channelCheckFailing = !channelCheckFailing;
+        if (channelCheckFailing)
+            LOG_ERROR("SX1302: channel check radio (SX1262) does not answer, check BUSY/RESET/CS; receive only");
+        else if (radio.canTransmit())
+            LOG_INFO("SX1302: channel check radio (SX1262) is back; transmit enabled");
+    }
+
     serviceTxQueue();
     return POLL_MS;
 }
@@ -252,10 +261,18 @@ void SX1302Interface::serviceTxQueue()
     p = queue.dequeue();
     scheduledPacket = nullptr;
     const size_t len = beginSending(p);
+    // Nothing that can block, logging included, belongs between the channel check and this call.
+    const bool sent = radio.send(reinterpret_cast<const uint8_t *>(&radioBuffer), len);
+    if (!sent && radio.active()) { // the clearance expired before anything was keyed up: try again
+        sendingPacket = nullptr;
+        if (!queue.enqueue(p))
+            packetPool.release(p);
+        return;
+    }
     // Conservative accounting at attempt, including ambiguous transport failures.
     airTime->logAirtime(TX_LOG, getPacketTime(len));
-    if (!radio.send(reinterpret_cast<const uint8_t *>(&radioBuffer), len)) {
-        LOG_ERROR("SX1302 send failed%s", radio.active() ? "" : "; recovery scheduled");
+    if (!sent) {
+        LOG_ERROR("SX1302 send failed; recovery scheduled");
         releaseSending();
         return;
     }
