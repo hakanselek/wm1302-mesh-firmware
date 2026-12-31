@@ -1,16 +1,18 @@
-// Under test: the hardware-independent rules of the WM1302 driver - WmDutyBudget, WmRecovery and WmRxWatch in
+// Under test: the hardware-independent rules of the WM1302 driver - WmPower, WmDutyBudget, WmRecovery and WmRxWatch in
 // lib/SX1302/src/wm1302_policy.h, and wm_parse_frame() in lib/SX1302/src/wm1302_frame.h.
 //
 // Why this behavior is required:
+// - A node must not use the module's full power unless its owner asked for it. Meshtastic fills an unset power with the
+//   region's limit, 27 or 30 dBm, and saves it, so such a value says nothing about what the owner wants.
 // - EU 869.4-869.65 MHz allows 10% duty cycle over an hour. The driver must hold that bound in every window by itself, and
 //   must not hold more than that: a per-packet holdoff makes acknowledgements and relays late enough to be useless.
 // - The node is unattended. After a fault the concentrator must always be retried, whatever happened before.
 // - A frame on air must block our transmitter even when its RSSI is far below any energy threshold, while noise that only
 //   ever raises preamble interrupts must not block it for good.
 //
-// Regressions guarded: exceeding 360 s of airtime in some hour; silence of nine airtimes after each packet; a radio that
-// stays off once five faults have accumulated over its lifetime; transmitting over a weak neighbour; a noisy site that never
-// transmits.
+// Regressions guarded: a new or updated node that goes to 26 dBm by itself; exceeding 360 s of airtime in some hour; silence of
+// nine airtimes after each packet; a radio that stays off once five faults have accumulated over its lifetime; transmitting over
+// a weak neighbour; a noisy site that never transmits.
 #include "MeshTypes.h" // Include BEFORE TestUtil.h (provides NodeNum, etc.)
 #include "TestUtil.h"
 #include <unity.h>
@@ -25,6 +27,19 @@ static constexpr int64_t HOUR = 3600 * SECOND;
 
 void setUp(void) {}
 void tearDown(void) {}
+
+static void test_power_nobody_chose_is_the_default()
+{
+    for (int requested : {0, 27, 30, 127})
+        TEST_ASSERT_EQUAL_INT8(17, WmPower::resolve(requested));
+}
+
+static void test_power_chosen_by_the_owner_is_kept()
+{
+    for (int requested = 1; requested <= 26; requested++)
+        TEST_ASSERT_EQUAL_INT8(requested, WmPower::resolve(requested));
+    TEST_ASSERT_EQUAL_INT8(-9, WmPower::resolve(-9)); // too low to transmit with, but never raised
+}
 
 static void test_duty_never_exceeds_ten_percent_of_any_hour()
 {
@@ -161,6 +176,8 @@ void setup()
 {
     initializeTestEnvironment();
     UNITY_BEGIN();
+    RUN_TEST(test_power_nobody_chose_is_the_default);
+    RUN_TEST(test_power_chosen_by_the_owner_is_kept);
     RUN_TEST(test_duty_never_exceeds_ten_percent_of_any_hour);
     RUN_TEST(test_duty_allows_back_to_back_packets);
     RUN_TEST(test_recovery_backs_off_and_never_gives_up);

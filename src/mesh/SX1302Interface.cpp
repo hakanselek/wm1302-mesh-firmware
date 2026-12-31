@@ -29,8 +29,19 @@ static uint32_t halFrequency(float freqMhz)
     return (uint32_t)(freqMhz * 10000.0 + 0.5) * 100;
 }
 
+// Must run before RadioInterface sees the setting: it would replace an unset power by the region's limit.
+static void resolvePower()
+{
+    const int8_t requested = config.lora.tx_power;
+    config.lora.tx_power = WmPower::resolve(requested);
+    if (requested > WmPower::MAX_DBM)
+        LOG_WARN("SX1302: %d dBm is above the supported %d dBm; using the default %d dBm", requested, WmPower::MAX_DBM,
+                 WmPower::DEFAULT_DBM);
+}
+
 bool SX1302Interface::init()
 {
+    resolvePower();
     RadioInterface::init();
     // Always keep the interface: without one, a node whose settings this radio can't use could not be fixed from the app.
     applyConfig();
@@ -39,6 +50,7 @@ bool SX1302Interface::init()
 
 bool SX1302Interface::reconfigure()
 {
+    resolvePower(); // not deferred: the caller saves the settings next
     pendingConfig = true;
     return true;
 }
@@ -65,12 +77,12 @@ void SX1302Interface::applyConfig()
     p.preamble = preambleLength;
     p.monitor = MONITOR_ONLY;
     p.txEnabled = config.lora.tx_enabled && !MONITOR_ONLY;
-    p.power = power > 17 ? 17 : power;
-    if (p.power < 12) {
+    p.power = power;
+    if (p.power < WmPower::MIN_DBM) {
         // Never round a requested low power UP to the reference LUT minimum.
-        LOG_WARN("SX1302: %d dBm is below the supported 12 dBm; receive only", power);
+        LOG_WARN("SX1302: %d dBm is below the supported %d dBm; receive only", power, WmPower::MIN_DBM);
         p.txEnabled = false;
-        p.power = 12;
+        p.power = WmPower::MIN_DBM;
     }
 
     if (radio.update(p)) {

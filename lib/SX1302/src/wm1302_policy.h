@@ -9,6 +9,16 @@ inline uint32_t wm_tx_deadline(uint32_t now, uint32_t requested, uint32_t jitter
     return now + (uint32_t)(delay > cap ? cap : delay);
 }
 
+// Transmit power. The default is the most the module gives without its external amplifier.
+struct WmPower {
+    static constexpr int8_t MIN_DBM = 12;
+    static constexpr int8_t DEFAULT_DBM = 17;
+    static constexpr int8_t MAX_DBM = 26;
+
+    // Meshtastic fills an unset power with the region's limit (27 or 30 dBm), so a value above MAX_DBM is not a choice either.
+    static constexpr int8_t resolve(int8_t requested) { return requested == 0 || requested > MAX_DBM ? DEFAULT_DBM : requested; }
+};
+
 // 10% duty cycle over any one-hour window: 36 s of burst + 9% refill (324 s/h) can never exceed 360 s.
 struct WmDutyBudget {
     static constexpr int64_t BURST_US = 36000000;

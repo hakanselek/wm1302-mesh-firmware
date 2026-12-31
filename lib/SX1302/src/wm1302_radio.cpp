@@ -11,8 +11,8 @@ bool WmRadio::valid(const WmProfile &p)
     // This experimental mesh TX profile is restricted to the EU_868 250 kHz sub-band.
     uint32_t bw = p.bandwidth == BW_125KHZ ? 125000 : p.bandwidth == BW_250KHZ ? 250000 : 0;
     return bw && p.frequency >= 869400000 + bw / 2 && p.frequency <= 869650000 - bw / 2 && p.sf >= 7 && p.sf <= 12 &&
-           p.coderate >= 1 && p.coderate <= 4 && p.preamble >= 8 && p.preamble <= 32 && p.power >= 12 && p.power <= 17 &&
-           !(p.monitor && p.txEnabled);
+           p.coderate >= 1 && p.coderate <= 4 && p.preamble >= 8 && p.preamble <= 32 && p.power >= WmPower::MIN_DBM &&
+           p.power <= WmPower::MAX_DBM && !(p.monitor && p.txEnabled);
 }
 bool WmRadio::begin(const WmProfile &p)
 {
@@ -58,13 +58,14 @@ bool WmRadio::start()
         if (lgw_rxrf_setconf(i, &r))
             return false;
     }
-    // Low-power subset of Semtech SX1250 reference LUT. Measure conducted power before increasing.
+    // Semtech's SX1250 reference table, NOT measured on this module. From 18 dBm on the external amplifier is switched in.
     lgw_tx_gain_lut_s lut = {};
-    const uint8_t idx[] = {15, 16, 17, 19, 20, 22};
-    lut.size = 6;
-    for (uint8_t i = 0; i < 6; i++) {
-        lut.lut[i].rf_power = 12 + i;
-        lut.lut[i].pa_gain = 0;
+    static constexpr uint8_t idx[] = {15, 16, 17, 19, 20, 22, 1, 2, 3, 4, 5, 6, 7, 9, 11};
+    static_assert(sizeof(idx) == WmPower::MAX_DBM - WmPower::MIN_DBM + 1, "one setting per dBm");
+    lut.size = sizeof(idx);
+    for (uint8_t i = 0; i < lut.size; i++) {
+        lut.lut[i].rf_power = WmPower::MIN_DBM + i;
+        lut.lut[i].pa_gain = lut.lut[i].rf_power >= 18;
         lut.lut[i].mix_gain = 10;
         lut.lut[i].pwr_idx = idx[i];
     }
