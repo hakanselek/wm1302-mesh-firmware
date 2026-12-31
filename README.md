@@ -34,7 +34,7 @@ The temperature sensor is optional. To use other pins, override the `WM1302_*` d
 With [PlatformIO](https://platformio.org) installed:
 
 ```bash
-git clone -b wm1302 https://github.com/MrBricker/wm1302-mesh-firmware.git
+git clone -b wm1302 https://github.com/hakanselek/wm1302-mesh-firmware.git
 cd wm1302-mesh-firmware
 pio run -e wm1302-ultra-lite -t upload
 ```
