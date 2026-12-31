@@ -36,14 +36,14 @@ With [PlatformIO](https://platformio.org) installed:
 ```bash
 git clone -b wm1302 https://github.com/hakanselek/wm1302-mesh-firmware.git
 cd wm1302-mesh-firmware
-pio run -e wm1302-ultra-lite -t upload
+pio run -e wm1302-lolin32-lite -t upload
 ```
 
-| Target                                              | Use                                                                                      |
-| --------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `wm1302-ultra-lite`                                 | LOLIN32 Lite                                                                             |
-| `wm1302-ultra`                                      | ESP32 DevKit                                                                             |
-| `wm1302-ultra-lite-monitor`, `wm1302-ultra-monitor` | Receive only: logs frames on eight 125 kHz channels between 867.1 and 868.5 MHz, no mesh |
+| Target                                                 | Use                                                                                      |
+| ------------------------------------------------------ | ---------------------------------------------------------------------------------------- |
+| `wm1302-lolin32-lite`                                  | LOLIN32 Lite                                                                             |
+| `wm1302-devkit`                                        | ESP32 DevKit                                                                             |
+| `wm1302-lolin32-lite-monitor`, `wm1302-devkit-monitor` | Receive only: logs frames on eight 125 kHz channels between 867.1 and 868.5 MHz, no mesh |
 
 After the first start, set the region to EU_868 in the Meshtastic app.
 
