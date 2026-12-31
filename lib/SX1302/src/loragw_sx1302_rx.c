@@ -101,8 +101,7 @@ int rx_buffer_new(rx_buffer_t * self) {
     /* Check input params */
     CHECK_NULL(self);
 
-    /* Initialize members */
-    memset(self->buffer, 0, sizeof self->buffer);
+    /* Initialize members (only buffer_size bytes are ever read, so the storage needs no clearing) */
     self->buffer_size = 0;
     self->buffer_index = 0;
     self->buffer_pkt_nb = 0;
@@ -138,12 +137,24 @@ int rx_buffer_fetch(rx_buffer_t * self) {
     CHECK_NULL(self);
 
     /* Check if there is data in the FIFO */
-    lgw_reg_rb(SX1302_REG_RX_TOP_RX_BUFFER_NB_BYTES_MSB_RX_BUFFER_NB_BYTES, buff, sizeof buff);
+    res = lgw_reg_rb(SX1302_REG_RX_TOP_RX_BUFFER_NB_BYTES_MSB_RX_BUFFER_NB_BYTES, buff, sizeof buff);
+    if (res != LGW_REG_SUCCESS) {
+        return LGW_REG_ERROR;
+    }
     nb_bytes_1 = (buff[0] << 8) | (buff[1] << 0);
 
     /* Workaround for multi-byte read issue: read again and ensure new read is not lower than the previous one */
-    lgw_reg_rb(SX1302_REG_RX_TOP_RX_BUFFER_NB_BYTES_MSB_RX_BUFFER_NB_BYTES, buff, sizeof buff);
+    res = lgw_reg_rb(SX1302_REG_RX_TOP_RX_BUFFER_NB_BYTES_MSB_RX_BUFFER_NB_BYTES, buff, sizeof buff);
+    if (res != LGW_REG_SUCCESS) {
+        return LGW_REG_ERROR;
+    }
     nb_bytes_2 = (buff[0] << 8) | (buff[1] << 0);
+
+    /* The FIFO holds 4096 bytes: more means MISO is floating or stuck high */
+    if ((nb_bytes_1 > sizeof self->buffer) || (nb_bytes_2 > sizeof self->buffer)) {
+        printf("ERROR: impossible RX FIFO level (%u %u), check the SPI wiring\n", nb_bytes_1, nb_bytes_2);
+        return LGW_REG_ERROR;
+    }
 
     self->buffer_size = (nb_bytes_2 > nb_bytes_1) ? nb_bytes_2 : nb_bytes_1;
 
@@ -152,7 +163,6 @@ int rx_buffer_fetch(rx_buffer_t * self) {
         DEBUG_MSG   ("-----------------\n");
         DEBUG_PRINTF("%s: nb_bytes to be fetched: %u (%u %u)\n", __FUNCTION__, self->buffer_size, buff[1], buff[0]);
 
-        memset(self->buffer, 0, sizeof self->buffer);
         res = lgw_mem_rb(0x4000, self->buffer, self->buffer_size, true);
         if (res != LGW_REG_SUCCESS) {
             printf("ERROR: Failed to read RX buffer, SPI error\n");
@@ -179,7 +189,6 @@ int rx_buffer_fetch(rx_buffer_t * self) {
                 DEBUG_PRINTF("INFO: syncword found at idx %d\n", idx);
                 break;
             } else {
-                printf("INFO: syncword not found at idx %d\n", idx);
                 idx += 1;
             }
         }
@@ -196,15 +205,24 @@ int rx_buffer_fetch(rx_buffer_t * self) {
         /* Rewind and parse buffer to get the number of packet fetched */
         idx = 0;
         while (idx < self->buffer_size) {
+            if ((self->buffer_size - idx) < (SX1302_PKT_HEAD_METADATA + SX1302_PKT_TAIL_METADATA)) {
+                printf("WARNING: truncated packet at idx %d, ignored\n", idx);
+                break;
+            }
             if ((self->buffer[idx] != SX1302_PKT_SYNCWORD_BYTE_0) || (self->buffer[idx + 1] != SX1302_PKT_SYNCWORD_BYTE_1)) {
                 printf("WARNING: syncword not found at idx %d, discard the rx_buffer\n", idx);
                 return rx_buffer_del(self);
             }
+            /* Compute the number of bytes for this packet */
+            payload_len = SX1302_PKT_PAYLOAD_LENGTH(self->buffer, idx);
+            if ((self->buffer_size - idx) < (SX1302_PKT_HEAD_METADATA + payload_len + SX1302_PKT_TAIL_METADATA)) {
+                printf("WARNING: truncated packet at idx %d, ignored\n", idx);
+                break;
+            }
+
             /* One packet found in the buffer */
             self->buffer_pkt_nb += 1;
 
-            /* Compute the number of bytes for this packet */
-            payload_len = SX1302_PKT_PAYLOAD_LENGTH(self->buffer, idx);
             next_pkt_idx =  SX1302_PKT_HEAD_METADATA +
                             payload_len +
                             SX1302_PKT_TAIL_METADATA +
@@ -305,7 +323,7 @@ int rx_buffer_pop(rx_buffer_t * self, rx_packet_t * pkt) {
     pkt->timestamp_cnt |= (uint32_t)((SX1302_PKT_TIMESTAMP_31_24(self->buffer, self->buffer_index + pkt->rxbytenb_modem) << 24) & 0xFF000000);
 
     /* TS metrics: it is expected the nb_symbols parameter is set to 0 here */
-    for (i = 0; i < (pkt->num_ts_metrics_stored * 2); i++) {
+    for (i = 0; (i < (pkt->num_ts_metrics_stored * 2)) && (i < (int)sizeof pkt->timestamp_avg); i++) {
         pkt->timestamp_avg[i] = (int8_t)SX1302_PKT_NUM_TS_METRICS(self->buffer, self->buffer_index + pkt->rxbytenb_modem + 1 + i);
         pkt->timestamp_stddev[i] = 0; /* no stddev when nb_symbols == 0 */
     }

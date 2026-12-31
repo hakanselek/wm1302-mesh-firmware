@@ -1113,8 +1113,8 @@ int lgw_start(void) {
             }
         }
         if (i == sizeof I2C_PORT_TEMP_SENSOR) {
-            printf("ERROR: no temperature sensor found.\n");
-            return LGW_HAL_ERROR;
+            /* Only the RSSI temperature compensation needs it: not worth losing the radio over */
+            printf("WARNING: no temperature sensor found.\n");
         }
 
         /* Configure ADC AD338R for full duplex (CN490 reference design) */
@@ -1248,12 +1248,21 @@ int lgw_stop(void) {
 
 /* ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ */
 
+static bool rssi_tcomp_configured(uint8_t rf_chain) {
+    const struct lgw_rssi_tcomp_s *t = &CONTEXT_RF_CHAIN[rf_chain].rssi_tcomp;
+
+    return (t->coeff_a != 0) || (t->coeff_b != 0) || (t->coeff_c != 0) || (t->coeff_d != 0) || (t->coeff_e != 0);
+}
+
+/* ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ */
+
 int lgw_receive(uint8_t max_pkt, struct lgw_pkt_rx_s *pkt_data) {
     int res;
     uint8_t nb_pkt_fetched = 0;
     uint8_t nb_pkt_found = 0;
     uint8_t nb_pkt_left = 0;
     float current_temperature = 0.0, rssi_temperature_offset = 0.0;
+    bool compensate;
     /* performances variables */
     struct timeval tm;
 
@@ -1269,12 +1278,14 @@ int lgw_receive(uint8_t max_pkt, struct lgw_pkt_rx_s *pkt_data) {
         return LGW_HAL_ERROR;
     }
 
+#ifndef WM1302_ESP32 /* only maintains count_us, which the mesh driver never reads; costs 3 SPI bursts per poll */
     /* Update internal counter */
     /* WARNING: this needs to be called regularly by the upper layer */
     res = sx1302_update();
     if (res != LGW_REG_SUCCESS) {
         return LGW_HAL_ERROR;
     }
+#endif
 
     /* Exit now if no packet fetched */
     if (nb_pkt_fetched == 0) {
@@ -1283,14 +1294,17 @@ int lgw_receive(uint8_t max_pkt, struct lgw_pkt_rx_s *pkt_data) {
     }
     if (nb_pkt_fetched > max_pkt) {
         nb_pkt_left = nb_pkt_fetched - max_pkt;
-        printf("WARNING: not enough space allocated, fetched %d packet(s), %d will be left in RX buffer\n", nb_pkt_fetched, nb_pkt_left);
+        DEBUG_PRINTF("WARNING: not enough space allocated, fetched %d packet(s), %d will be left in RX buffer\n", nb_pkt_fetched, nb_pkt_left);
     }
 
-    /* Apply RSSI temperature compensation */
-    res = lgw_get_temperature(&current_temperature);
-    if (res != LGW_I2C_SUCCESS) {
-        printf("ERROR: failed to get current temperature\n");
-        return LGW_HAL_ERROR;
+    /* Apply RSSI temperature compensation, where one is configured */
+    compensate = rssi_tcomp_configured(0) || rssi_tcomp_configured(1);
+    if (compensate == true) {
+        res = lgw_get_temperature(&current_temperature);
+        if (res != LGW_I2C_SUCCESS) {
+            printf("WARNING: failed to get current temperature, RSSI not compensated\n");
+            compensate = false;
+        }
     }
 
     /* Iterate on the RX buffer to get parsed packets */
@@ -1298,8 +1312,8 @@ int lgw_receive(uint8_t max_pkt, struct lgw_pkt_rx_s *pkt_data) {
         /* Get packet and move to next one */
         res = sx1302_parse(&lgw_context, &pkt_data[nb_pkt_found]);
         if (res == LGW_REG_WARNING) {
-            printf("WARNING: parsing error on packet %d, discarding fetched packets\n", nb_pkt_found);
-            return LGW_HAL_SUCCESS;
+            printf("WARNING: parsing error on packet %d, discarding the packets left in this fetch\n", nb_pkt_found);
+            break;
         } else if (res == LGW_REG_ERROR) {
             printf("ERROR: fatal parsing error on packet %d, aborting...\n", nb_pkt_found);
             return LGW_HAL_ERROR;
@@ -1309,6 +1323,9 @@ int lgw_receive(uint8_t max_pkt, struct lgw_pkt_rx_s *pkt_data) {
         pkt_data[nb_pkt_found].rssic += CONTEXT_RF_CHAIN[pkt_data[nb_pkt_found].rf_chain].rssi_offset;
         pkt_data[nb_pkt_found].rssis += CONTEXT_RF_CHAIN[pkt_data[nb_pkt_found].rf_chain].rssi_offset;
 
+        if (compensate == false) {
+            continue;
+        }
         rssi_temperature_offset = sx1302_rssi_get_temperature_offset(&CONTEXT_RF_CHAIN[pkt_data[nb_pkt_found].rf_chain].rssi_tcomp, current_temperature);
         pkt_data[nb_pkt_found].rssic += rssi_temperature_offset;
         pkt_data[nb_pkt_found].rssis += rssi_temperature_offset;

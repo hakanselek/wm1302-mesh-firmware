@@ -1188,6 +1188,10 @@ int lgw_connect(const lgw_com_type_t com_type, const char * com_path) {
         return LGW_REG_ERROR;
     }
     printf("Note: chip version is 0x%02X (v%u.%u)\n", u, (u >> 4) & 0x0F, u & 0x0F) ;
+    if ((u == 0x00) || (u == 0xFF)) {
+        printf("ERROR: no concentrator answers on SPI, check wiring and power\n");
+        return LGW_REG_ERROR;
+    }
 
     DEBUG_MSG("Note: success connecting the concentrator\n");
     return LGW_REG_SUCCESS;

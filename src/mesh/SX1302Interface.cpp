@@ -3,141 +3,306 @@
 #include "MeshService.h"
 #include "NodeDB.h"
 #include "Router.h"
+#include "Throttle.h"
+#include "UptimeClock.h"
 #include "configuration.h"
+#include "error.h"
 #include "main.h"
 #include "wm1302_frame.h"
 #include "wm1302_rx.h"
-#include "Throttle.h"
-#include "UptimeClock.h"
 #include <cstring>
-extern "C" {
-#include "loragw_aux.h"
+
+#ifdef WM1302_MONITOR
+static constexpr bool MONITOR_ONLY = true;
+#else
+static constexpr bool MONITOR_ONLY = false;
+#endif
+
+static uint8_t halBandwidth(float bwKhz)
+{
+    return bwKhz == 125 ? BW_125KHZ : bwKhz == 250 ? BW_250KHZ : 0;
 }
-bool SX1302Interface::init() {
+
+static uint32_t halFrequency(float freqMhz)
+{
+    return (uint32_t)(freqMhz * 1000.0 + 0.5) * 1000; // Recover kHz grid from float MHz storage.
+}
+
+bool SX1302Interface::init()
+{
     RadioInterface::init();
-    // UNSET is allowed at boot so the user can provision the region through the app.
-    if(config.lora.region==meshtastic_Config_LoRaConfig_RegionCode_UNSET)return true;
-    return applyConfig();
+    // Always keep the interface: without one, a node whose settings this radio can't use could not be fixed from the app.
+    applyConfig();
+    return true;
 }
-bool SX1302Interface::reconfigure() { pendingConfig=true;return true; }
-bool SX1302Interface::applyConfig() {
+
+bool SX1302Interface::reconfigure()
+{
+    pendingConfig = true;
+    return true;
+}
+
+void SX1302Interface::applyConfig()
+{
     RadioInterface::reconfigure();
-    radio.end();
-    if(config.lora.region!=meshtastic_Config_LoRaConfig_RegionCode_EU_868 || disabled) {
-        LOG_WARN("SX1302: select EU_868; radio stopped");return false;
+    if (config.lora.region == meshtastic_Config_LoRaConfig_RegionCode_UNSET || disabled) {
+        radio.end();
+        return;
     }
+    if (config.lora.region != meshtastic_Config_LoRaConfig_RegionCode_EU_868) {
+        LOG_ERROR("SX1302: only region EU_868 is supported; radio stopped");
+        RECORD_CRITICALERROR(meshtastic_CriticalErrorCode_INVALID_RADIO_SETTING);
+        radio.end();
+        return;
+    }
+
     WmProfile p;
-    p.frequency=(uint32_t)(savedFreq*1000.0+0.5)*1000; // Recover kHz grid from float MHz storage.
-    p.sf=sf;p.bandwidth=bw==125?BW_125KHZ:bw==250?BW_250KHZ:0;
-    p.coderate=cr-4;p.preamble=preambleLength;
-    // Never round a requested low power UP to the reference LUT minimum.
-    if(power<12){LOG_ERROR("SX1302: power below supported LUT (12 dBm)");return false;}
-    p.power=power>17?17:power;p.txEnabled=config.lora.tx_enabled;
-#ifdef WM1302_MONITOR
-    p.monitor=true;p.txEnabled=false;
-#endif
-    bool ok=radio.begin(p);
-    LOG_INFO("SX1302: configure %s",ok?"OK":"FAILED");return ok||radio.recoveryPending();
+    p.frequency = halFrequency(savedFreq);
+    p.sf = sf;
+    p.bandwidth = halBandwidth(bw);
+    p.coderate = cr - 4;
+    p.preamble = preambleLength;
+    p.monitor = MONITOR_ONLY;
+    p.txEnabled = config.lora.tx_enabled && !MONITOR_ONLY;
+    p.power = power > 17 ? 17 : power;
+    if (p.power < 12) {
+        // Never round a requested low power UP to the reference LUT minimum.
+        LOG_WARN("SX1302: %d dBm is below the supported 12 dBm; receive only", power);
+        p.txEnabled = false;
+        p.power = 12;
+    }
+
+    if (radio.update(p)) {
+        LOG_DEBUG("SX1302: settings applied without a restart");
+        return;
+    }
+    if (!WmRadio::valid(p)) {
+        LOG_ERROR("SX1302: unsupported settings %.3f MHz bw=%.1f sf=%u cr=%u; radio stopped", savedFreq, bw, sf, cr);
+        RECORD_CRITICALERROR(meshtastic_CriticalErrorCode_INVALID_RADIO_SETTING);
+        radio.end();
+        return;
+    }
+    const bool ok = radio.begin(p);
+    LOG_INFO("SX1302: configure %s", ok ? "OK" : "FAILED, will retry");
 }
-void SX1302Interface::releaseSending(){if(sendingPacket){packetPool.release(sendingPacket);sendingPacket=nullptr;}}
-void SX1302Interface::flush(){scheduledPacket=nullptr;releaseSending();while(!queue.empty())packetPool.release(queue.dequeue());}
-ErrorCode SX1302Interface::send(meshtastic_MeshPacket*p) {
-    if(p->to==NODENUM_BROADCAST_NO_LORA)return ERRNO_SHOULD_RELEASE;
-    if(disabled||!radio.active()||!config.lora.tx_enabled||pendingConfig
-#ifdef WM1302_MONITOR
-       ||true
-#endif
-    ){packetPool.release(p);return ERRNO_DISABLED;}
-    if(p->which_payload_variant!=meshtastic_MeshPacket_encrypted_tag||p->encrypted.size>MAX_RADIO_PAYLOAD_LEN||!p->from){
-        packetPool.release(p);return ERRNO_UNKNOWN;
+
+void SX1302Interface::releaseSending()
+{
+    if (sendingPacket) {
+        packetPool.release(sendingPacket);
+        sendingPacket = nullptr;
     }
-    if(p->tx_after) {
-        uint32_t wait=p->rx_rssi?getTxDelayMsecWeighted(p):getTxDelayMsec();
-        p->tx_after=wm_tx_deadline(Time::getMillis(),p->tx_after,wait,2*getTxDelayMsecWeightedWorst(p->rx_snr));
-        if(!p->tx_after)p->tx_after=1; // Preserve the upstream normal/late queue marker at wrap.
+}
+
+void SX1302Interface::flush()
+{
+    scheduledPacket = nullptr;
+    releaseSending();
+    while (!queue.empty())
+        packetPool.release(queue.dequeue());
+}
+
+ErrorCode SX1302Interface::send(meshtastic_MeshPacket *p)
+{
+    if (p->to == NODENUM_BROADCAST_NO_LORA)
+        return ERRNO_SHOULD_RELEASE;
+    // A reply to the very settings change that is pending waits in the queue rather than being refused.
+    if (disabled || !config.lora.tx_enabled || !(radio.canTransmit() || pendingConfig)) {
+        packetPool.release(p);
+        return ERRNO_DISABLED;
     }
-    auto previousFront=queue.getFront();
-    if(!queue.enqueue(p)){packetPool.release(p);return ERRNO_UNKNOWN;}
-    if(queue.getFront()!=previousFront)scheduledPacket=nullptr;
+    if (p->which_payload_variant != meshtastic_MeshPacket_encrypted_tag || p->encrypted.size > MAX_RADIO_PAYLOAD_LEN ||
+        !p->from) {
+        packetPool.release(p);
+        return ERRNO_UNKNOWN;
+    }
+    if (p->tx_after) {
+        const uint32_t wait = p->rx_rssi ? getTxDelayMsecWeighted(p) : getTxDelayMsec();
+        // Preserve the upstream normal/late queue marker at wrap.
+        p->tx_after =
+            Time::skipZero(wm_tx_deadline(Time::getMillis(), p->tx_after, wait, 2 * getTxDelayMsecWeightedWorst(p->rx_snr)));
+    }
+    printPacket("enqueue for send", p);
+    const auto previousFront = queue.getFront();
+    if (!queue.enqueue(p)) {
+        packetPool.release(p);
+        return ERRNO_UNKNOWN;
+    }
+    if (queue.getFront() != previousFront)
+        scheduledPacket = nullptr;
     return ERRNO_OK;
 }
-meshtastic_QueueStatus SX1302Interface::getQueueStatus(){meshtastic_QueueStatus q={};q.free=queue.getFree();q.maxlen=queue.getMaxLen();return q;}
-bool SX1302Interface::cancelSending(NodeNum f,PacketId id){auto p=queue.remove(f,id);if(!p)return false;if(p==scheduledPacket)scheduledPacket=nullptr;packetPool.release(p);return true;}
-void SX1302Interface::clampToLateRebroadcastWindow(NodeNum f,PacketId id){
-    auto p=queue.remove(f,id,true,false);if(!p)return;
-    if(p==scheduledPacket)scheduledPacket=nullptr;
-    p->tx_after=Time::getMillis()+getTxDelayMsecWeightedWorst(p->rx_snr);
-    if(!p->tx_after)p->tx_after=1;
-    if(!queue.enqueue(p))packetPool.release(p);
+
+meshtastic_QueueStatus SX1302Interface::getQueueStatus()
+{
+    meshtastic_QueueStatus q = {};
+    q.free = queue.getFree();
+    q.maxlen = queue.getMaxLen();
+    return q;
 }
-bool SX1302Interface::removePendingTXPacket(NodeNum f,PacketId id,uint32_t h){
-    auto p=queue.remove(f,id,true,true,h);if(!p)return false;if(p==scheduledPacket)scheduledPacket=nullptr;packetPool.release(p);return true;
+
+bool SX1302Interface::releaseCancelled(meshtastic_MeshPacket *p)
+{
+    if (!p)
+        return false;
+    if (p == scheduledPacket)
+        scheduledPacket = nullptr;
+    packetPool.release(p);
+    return true;
 }
-uint32_t SX1302Interface::getPacketTime(uint32_t n,bool){
-    uint8_t b=bw==125?BW_125KHZ:bw==250?BW_250KHZ:0;
-    if(n>255||!b||sf<7||sf>12||cr<5||cr>8)return 0;
-    return (lora_packet_time_on_air(b,sf,cr-4,preambleLength,false,false,n,nullptr,nullptr,nullptr)+999)/1000;
+
+bool SX1302Interface::cancelSending(NodeNum from, PacketId id)
+{
+    return releaseCancelled(queue.remove(from, id));
 }
-int32_t SX1302Interface::runOnce() {
-    if(sendingPacket) {
-        int done=radio.pollTx();
-        if(done==0)return 10;
-        if(done<0){LOG_ERROR("SX1302 TX fault; recovery scheduled, no replay");flush();}
+
+bool SX1302Interface::cancelSendingTo(NodeNum from, PacketId id, NodeNum to)
+{
+    return releaseCancelled(queue.remove(from, id, true, true, 0, to));
+}
+
+bool SX1302Interface::removePendingTXPacket(NodeNum from, PacketId id, uint32_t hop_limit_lt)
+{
+    return releaseCancelled(queue.remove(from, id, true, true, hop_limit_lt));
+}
+
+void SX1302Interface::clampToLateRebroadcastWindow(NodeNum from, PacketId id)
+{
+    auto p = queue.remove(from, id, true, false);
+    if (!p)
+        return;
+    if (!shouldRebroadcastEarlyLikeRouter(p)) { // an early slot is kept, a late relay would defeat its purpose
+        if (p == scheduledPacket)
+            scheduledPacket = nullptr;
+        p->tx_after = Time::timerEndsAtMillis(getTxDelayMsecWeightedWorst(p->rx_snr));
+    }
+    if (!queue.enqueue(p))
+        releaseCancelled(p);
+}
+
+bool SX1302Interface::usesPin(uint32_t pin) const
+{
+    for (uint32_t used : {WM1302_SCK, WM1302_MISO, WM1302_MOSI, WM1302_CS, WM1302_RESET, WM1302_AUX_CS, WM1302_AUX_RESET,
+                          WM1302_AUX_BUSY, WM1302_SDA, WM1302_SCL}) {
+        if (used == pin)
+            return true;
+    }
+    return false;
+}
+
+int32_t SX1302Interface::runOnce()
+{
+    if (sendingPacket) {
+        const int done = radio.pollTx();
+        if (done == 0)
+            return POLL_MS;
+        if (done < 0)
+            LOG_ERROR("SX1302 TX fault; recovery scheduled, no replay");
         releaseSending();
     }
-    if(pendingConfig){pendingConfig=false;flush();applyConfig();}
-    if(!radio.active()) {
-        int recovered=radio.recover();
-        if(recovered)LOG_WARN("SX1302 recovery attempt %u: %s",radio.recoveryAttempts(),recovered>0?"OK":"FAILED");
-        return 100;
+    if (pendingConfig) {
+        pendingConfig = false;
+        applyConfig();
     }
-    int n=radio.receive(rx,4);
-    if(n<0){LOG_ERROR("SX1302 RX fault; recovery scheduled");flush();return 100;}
-    for(int i=0;i<n;i++)receivePacket(rx[i]);
-    auto p=queue.getFront();
-    if(p!=scheduledPacket) {
-        scheduledPacket=p;
-        if(p)scheduledAt=p->tx_after?p->tx_after:Time::getMillis()+
-            ((p->rx_rssi||p->rx_snr)?getTxDelayMsecWeighted(p):getTxDelayMsec());
+    if (!radio.active()) {
+        const int recovered = radio.recover();
+        if (recovered)
+            LOG_WARN("SX1302 recovery attempt %u: %s", radio.recoveryAttempts(), recovered > 0 ? "OK" : "FAILED");
+        if (recovered < 0 || !(radio.active() || radio.recoveryPending()))
+            flush(); // a long outage: what is queued would be stale by the time it ends
+        return radio.active() ? POLL_MS : OFFLINE_POLL_MS;
     }
-    if(p&&radio.readyToSend()&&Throttle::deadlinePassed(scheduledAt)) {
-        if(disabled||!config.lora.tx_enabled){flush();return 10;}
-        int clear=radio.prepareToSend();
-        if(clear<0){LOG_ERROR("SX1262 channel check failed; recovery scheduled");flush();return 100;}
-        if(!clear){scheduledAt=Time::getMillis()+getTxDelayMsec();return 10;}
-        p=queue.dequeue();
-        scheduledPacket=nullptr;
-        size_t len=beginSending(p);
-        // Conservative accounting at attempt, including ambiguous transport failures.
-        airTime->logAirtime(TX_LOG,getPacketTime(len));
-        if(!radio.send(reinterpret_cast<const uint8_t*>(&radioBuffer),len)){releaseSending();if(!radio.active())flush();}
+
+    const int n = radio.receive(rx, sizeof(rx) / sizeof(rx[0]));
+    if (n < 0) {
+        LOG_ERROR("SX1302 RX fault; recovery scheduled");
+        return OFFLINE_POLL_MS;
     }
-    return 10;
+    for (int i = 0; i < n; i++)
+        receivePacket(rx[i]);
+
+    serviceTxQueue();
+    return POLL_MS;
 }
-void SX1302Interface::receivePacket(const lgw_pkt_rx_s&p) {
-#ifdef WM1302_MONITOR
-    LOG_INFO("SX1302 monitor freq=%lu sf=%lu if=%u crc=%u len=%u rssi=%.1f snr=%.1f",
-             (unsigned long)p.freq_hz,(unsigned long)p.datarate,p.if_chain,p.status,p.size,p.rssis,p.snr);
-    return; // Monitor data NEVER enters the mesh router.
-#endif
-    uint8_t b=bw==125?BW_125KHZ:BW_250KHZ;
-    wm_frame_view h;static_assert(sizeof(PacketHeader)==16,"wire header changed");
-    bool accepted=p.status==STAT_CRC_OK&&p.modulation==MOD_LORA&&p.size>=16&&p.size<=255&&
-       p.bandwidth==b&&p.datarate==sf&&p.coderate==cr-4&&p.freq_hz==(uint32_t)(savedFreq*1000.0+0.5)*1000&&
-       wm_parse_frame(p.payload,p.size,&h)==0;
-    const uint32_t duration=wm_rx_airtime(p,preambleLength);
-    if(duration)airTime->logAirtime(accepted?RX_LOG:RX_ALL_LOG,duration);
-    if(!accepted||!router)return;
-    auto mp=packetPool.allocZeroed();if(!mp)return;
-    mp->from=h.from;mp->to=h.to;mp->id=h.id;mp->channel=h.channel;
-    mp->hop_limit=h.flags&PACKET_FLAGS_HOP_LIMIT_MASK;
-    mp->hop_start=(h.flags&PACKET_FLAGS_HOP_START_MASK)>>PACKET_FLAGS_HOP_START_SHIFT;
-    mp->want_ack=!!(h.flags&PACKET_FLAGS_WANT_ACK_MASK);mp->via_mqtt=!!(h.flags&PACKET_FLAGS_VIA_MQTT_MASK);
-    mp->next_hop=mp->hop_start?h.next_hop:NO_NEXT_HOP_PREFERENCE;
-    mp->relay_node=mp->hop_start?h.relay_node:NO_RELAY_NODE;
-    mp->rx_rssi=(int32_t)p.rssis;mp->has_rx_rssi=true;mp->rx_snr=p.snr;
-    mp->which_payload_variant=meshtastic_MeshPacket_encrypted_tag;
-    mp->encrypted.size=h.payload_size;memcpy(mp->encrypted.bytes,h.payload,h.payload_size);
+
+void SX1302Interface::serviceTxQueue()
+{
+    auto p = queue.getFront();
+    if (p != scheduledPacket) {
+        scheduledPacket = p;
+        if (p)
+            scheduledAt = p->tx_after
+                              ? p->tx_after
+                              : Time::getMillis() + ((p->rx_rssi || p->rx_snr) ? getTxDelayMsecWeighted(p) : getTxDelayMsec());
+    }
+    if (!p)
+        return;
+    if (disabled || !config.lora.tx_enabled || !radio.canTransmit()) {
+        LOG_WARN("SX1302: transmitter unavailable, drop queued packets");
+        flush();
+        return;
+    }
+    if (!Throttle::deadlinePassed(scheduledAt) || !radio.readyToSend(p->encrypted.size + sizeof(PacketHeader)))
+        return;
+    if (radio.prepareToSend(p->encrypted.size + sizeof(PacketHeader)) != 1) {
+        scheduledAt = Time::getMillis() + getTxDelayMsec(); // channel busy: back off again
+        return;
+    }
+
+    p = queue.dequeue();
+    scheduledPacket = nullptr;
+    const size_t len = beginSending(p);
+    // Conservative accounting at attempt, including ambiguous transport failures.
+    airTime->logAirtime(TX_LOG, getPacketTime(len));
+    if (!radio.send(reinterpret_cast<const uint8_t *>(&radioBuffer), len)) {
+        LOG_ERROR("SX1302 send failed%s", radio.active() ? "" : "; recovery scheduled");
+        releaseSending();
+        return;
+    }
+    printPacket("Started Tx", p);
+}
+
+void SX1302Interface::receivePacket(const lgw_pkt_rx_s &p)
+{
+    if (MONITOR_ONLY) {
+        LOG_INFO("SX1302 monitor freq=%lu sf=%lu if=%u crc=%u len=%u rssi=%.1f snr=%.1f", (unsigned long)p.freq_hz,
+                 (unsigned long)p.datarate, p.if_chain, p.status, p.size, p.rssis, p.snr);
+        return; // Monitor data NEVER enters the mesh router.
+    }
+    static_assert(sizeof(PacketHeader) == 16, "wire header changed");
+    wm_frame_view h;
+    // Any coding rate is fine: the explicit header states it, and peers may use a custom one.
+    const bool accepted = p.status == STAT_CRC_OK && p.modulation == MOD_LORA && p.bandwidth == halBandwidth(bw) &&
+                          p.datarate == sf && p.freq_hz == halFrequency(savedFreq) && wm_parse_frame(p.payload, p.size, &h) == 0;
+    const uint32_t duration = wm_rx_airtime(p, preambleLength);
+    if (duration)
+        airTime->logAirtime(accepted ? RX_LOG : RX_ALL_LOG, duration);
+    if (!accepted) {
+        LOG_DEBUG("SX1302: ignore rx packet, status=0x%02x len=%u rssi=%.1f snr=%.1f", p.status, p.size, p.rssis, p.snr);
+        return;
+    }
+    if (!router)
+        return;
+    auto mp = packetPool.allocZeroed();
+    if (!mp)
+        return;
+    mp->from = h.from;
+    mp->to = h.to;
+    mp->id = h.id;
+    mp->channel = h.channel;
+    mp->hop_limit = h.flags & PACKET_FLAGS_HOP_LIMIT_MASK;
+    mp->hop_start = (h.flags & PACKET_FLAGS_HOP_START_MASK) >> PACKET_FLAGS_HOP_START_SHIFT;
+    mp->want_ack = !!(h.flags & PACKET_FLAGS_WANT_ACK_MASK);
+    mp->via_mqtt = !!(h.flags & PACKET_FLAGS_VIA_MQTT_MASK);
+    mp->next_hop = mp->hop_start ? h.next_hop : NO_NEXT_HOP_PREFERENCE;
+    mp->relay_node = mp->hop_start ? h.relay_node : NO_RELAY_NODE;
+    mp->rx_rssi = (int32_t)p.rssis;
+    mp->has_rx_rssi = true;
+    mp->rx_snr = p.snr;
+    mp->which_payload_variant = meshtastic_MeshPacket_encrypted_tag;
+    mp->encrypted.size = h.payload_size;
+    memcpy(mp->encrypted.bytes, h.payload, h.payload_size);
+    printPacket("Lora RX", mp);
     loraRxPacketObservable.notifyObservers(mp->from);
     deliverToReceiver(mp);
 }

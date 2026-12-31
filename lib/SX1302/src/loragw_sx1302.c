@@ -69,8 +69,6 @@ License: Revised BSD License, see LICENSE.TXT file include in the project
 #define ARB_MEM_ADDR            0x2000
 
 #define MCU_FW_SIZE             8192 /* size of the firmware IN BYTES (= twice the number of 14b words) */
-/* Single-owner HAL: shared readback workspace avoids overflowing Arduino's loop stack. */
-static uint8_t fw_check[MCU_FW_SIZE];
 
 #define FW_VERSION_CAL          1 /* Expected version of calibration firmware */
 
@@ -1146,6 +1144,24 @@ int sx1302_gps_enable(bool enable) {
 
 /* ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ */
 
+/* Read the MCU program memory back in small chunks, to stay within Arduino's loop stack */
+static bool fw_matches(uint16_t mem_addr, const uint8_t *firmware) {
+    uint8_t chunk[256];
+    uint16_t offset;
+
+    for (offset = 0; offset < MCU_FW_SIZE; offset += sizeof chunk) {
+        if (lgw_mem_rb(mem_addr + offset, chunk, sizeof chunk, false) != LGW_REG_SUCCESS) {
+            return false;
+        }
+        if (memcmp(&firmware[offset], chunk, sizeof chunk) != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ */
+
 int sx1302_agc_load_firmware(const uint8_t *firmware) {
     int32_t val;
     int err = LGW_REG_SUCCESS;
@@ -1159,8 +1175,7 @@ int sx1302_agc_load_firmware(const uint8_t *firmware) {
     err |= lgw_mem_wb(AGC_MEM_ADDR, firmware, MCU_FW_SIZE);
 
     /* Read back and check */
-    err |= lgw_mem_rb(AGC_MEM_ADDR, fw_check, MCU_FW_SIZE, false);
-    if (memcmp(firmware, fw_check, sizeof fw_check) != 0) {
+    if (fw_matches(AGC_MEM_ADDR, firmware) == false) {
         printf("ERROR: AGC fw read/write check failed\n");
         return LGW_REG_ERROR;
     }
@@ -1623,8 +1638,7 @@ int sx1302_arb_load_firmware(const uint8_t *firmware) {
     err |= lgw_mem_wb(ARB_MEM_ADDR, &firmware[0], MCU_FW_SIZE);
 
     /* Read back and check */
-    err |= lgw_mem_rb(ARB_MEM_ADDR, fw_check, MCU_FW_SIZE, false);
-    if (memcmp(firmware, fw_check, sizeof fw_check) != 0) {
+    if (fw_matches(ARB_MEM_ADDR, firmware) == false) {
         printf("ERROR: ARB fw read/write check failed\n");
         return LGW_REG_ERROR;
     }
@@ -1865,7 +1879,7 @@ int sx1302_fetch(uint8_t * nb_pkt) {
             return LGW_REG_ERROR;
         }
     } else {
-        printf("Note: remaining %u packets in RX buffer, do not fetch sx1302 yet...\n", rx_buffer.buffer_pkt_nb);
+        DEBUG_PRINTF("Note: remaining %u packets in RX buffer, do not fetch sx1302 yet...\n", rx_buffer.buffer_pkt_nb);
     }
 
     /* Return the number of packet fetched */
@@ -1906,11 +1920,9 @@ int sx1302_parse(lgw_context_t * context, struct lgw_pkt_rx_s * p) {
 
     /* get packet from RX buffer */
     err = rx_buffer_pop(&rx_buffer, &pkt);
-    if (err == LGW_REG_WARNING) {
-        rx_buffer_del(&rx_buffer); /* clear the buffer */
-        return err;
-    } else if (err == LGW_REG_ERROR) {
-        return err;
+    if (err != LGW_REG_SUCCESS) {
+        rx_buffer_del(&rx_buffer); /* packet boundaries are lost: drop this fetch, the modem itself is fine */
+        return LGW_REG_WARNING;
     }
 
     /* copy payload to result struct */
@@ -1958,7 +1970,7 @@ int sx1302_parse(lgw_context_t * context, struct lgw_pkt_rx_s * p) {
                             fprintf(log_file, "ERROR: Payload CRC16 check failed (got:0x%04X calc:0x%04X)\n", pkt.rx_crc16_value, payload_crc16_calc);
                             dbg_log_buffer_to_file(log_file, rx_buffer.buffer, rx_buffer.buffer_size);
                         }
-                        return LGW_REG_ERROR;
+                        p->status = STAT_CRC_BAD; /* one damaged packet, not a concentrator fault */
                     } else {
                         DEBUG_PRINTF("Payload CRC check OK (0x%04X)\n", pkt.rx_crc16_value);
                     }

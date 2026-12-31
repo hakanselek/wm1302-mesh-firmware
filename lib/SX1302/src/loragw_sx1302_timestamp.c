@@ -380,7 +380,7 @@ uint32_t timestamp_counter_expand(timestamp_counter_t * self, bool pps, uint32_t
     struct timestamp_info_s* tinfo = (pps == true) ? &self->pps : &self->inst;
     uint32_t counter_us_32bits;
 
-    counter_us_32bits = (tinfo->counter_us_27bits_wrap << 27) | cnt_us;
+    counter_us_32bits = ((uint32_t)tinfo->counter_us_27bits_wrap << 27) | cnt_us;
 
 #if 0
     /* DEBUG: to be enabled when running test_loragw_counter test application
@@ -418,7 +418,7 @@ uint32_t timestamp_pkt_expand(timestamp_counter_t * self, uint32_t pkt_cnt_us) {
     wrap_status &= 0x1F; /* [0..31] */
 
     /* Expand packet counter */
-    counter_us_32bits = (wrap_status << 27) | pkt_cnt_us;
+    counter_us_32bits = ((uint32_t)wrap_status << 27) | pkt_cnt_us;
 
     return counter_us_32bits;
 }

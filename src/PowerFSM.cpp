@@ -32,6 +32,13 @@
 #ifndef SLEEP_TIME
 #define SLEEP_TIME 30
 #endif
+
+// The SX1302 is polled continuously and vetoes every light sleep, which would stall the main loop 100 ms per attempt
+#ifdef USE_SX1302
+static constexpr bool RADIO_ALLOWS_LIGHT_SLEEP = false;
+#else
+static constexpr bool RADIO_ALLOWS_LIGHT_SLEEP = true;
+#endif
 #if MESHTASTIC_EXCLUDE_POWER_FSM
 FakeFsm powerFSM;
 void PowerFSM_setup() {};
@@ -500,7 +507,7 @@ void PowerFSM_setup()
                              config.device.role == meshtastic_Config_DeviceConfig_Role_TAK_TRACKER ||
                              config.device.role == meshtastic_Config_DeviceConfig_Role_SENSOR;
 
-    if ((isRouter || config.power.is_power_saving) && !isWifiAvailable() && !isTrackerOrSensor) {
+    if (RADIO_ALLOWS_LIGHT_SLEEP && (isRouter || config.power.is_power_saving) && !isWifiAvailable() && !isTrackerOrSensor) {
         powerFSM.add_timed_transition(&stateNB, &stateLS,
                                       Default::getConfiguredOrDefaultMs(config.power.min_wake_secs, default_min_wake_secs), NULL,
                                       "Min wake timeout");

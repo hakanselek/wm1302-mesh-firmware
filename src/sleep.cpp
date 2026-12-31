@@ -81,7 +81,8 @@ RTC_DATA_ATTR int bootCount = 0;
  */
 void setCPUFast(bool on)
 {
-#if defined(ARCH_ESP32) && HAS_WIFI && !HAS_TFT && !defined(T_LORA_PAGER) && !defined(T_DECK)
+// The SX1302 concentrator node is mains powered: leave it at full speed
+#if defined(ARCH_ESP32) && HAS_WIFI && !HAS_TFT && !defined(T_LORA_PAGER) && !defined(T_DECK) && !defined(USE_SX1302)
 
     if (isWifiAvailable()) {
         /*

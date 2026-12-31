@@ -26,7 +26,8 @@
 #ifndef WM1302_AUX_DIO2_RF_SWITCH
 #define WM1302_AUX_DIO2_RF_SWITCH 1
 #endif
-// Carrier defaults. PlatformIO lolin32_lite selects a conflict-free Lite pin map; all pins remain overrideable with -DWM1302_* flags.
+// Carrier defaults. PlatformIO lolin32_lite selects a conflict-free Lite pin map; all pins remain overrideable with -DWM1302_*
+// flags.
 #ifndef WM1302_SCK
 #define WM1302_SCK 18
 #endif

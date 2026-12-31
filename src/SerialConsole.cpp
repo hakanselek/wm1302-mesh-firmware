@@ -121,6 +121,9 @@ SerialConsole::SerialConsole() : StreamAPI(&Port), RedirectablePrint(&Port), con
     Port.setTX(SERIAL2_TX);
     Port.setRX(SERIAL2_RX);
 #endif
+#ifdef USE_SX1302
+    Port.setTxBufferSize(2048); // unbuffered, a packet's log lines hold up the radio poll for over 100 ms
+#endif
     Port.begin(SERIAL_BAUD);
     // Boot with console TX in non-blocking mode: no host is provably listening yet.
     setHostDraining(false);

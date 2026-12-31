@@ -1,7 +1,4 @@
 #include "RadioInterface.h"
-#ifdef USE_SX1302
-#include "SX1302Interface.h"
-#endif
 #include "Channels.h"
 #include "DisplayFormatters.h"
 #include "LLCC68Interface.h"
@@ -17,6 +14,9 @@
 #include "SX1262Interface.h"
 #include "SX1268Interface.h"
 #include "SX1280Interface.h"
+#ifdef USE_SX1302
+#include "SX1302Interface.h"
+#endif
 #include "UptimeClock.h"
 #include "configuration.h"
 #include "detect/LoRaRadioType.h"
@@ -397,7 +397,6 @@ std::unique_ptr<RadioInterface> initLoRa()
     }
     return rIf;
 #endif
-
 
 #if ARCH_PORTDUINO
     SPISettings loraSpiSettings(portduino_config.spiSpeed, MSBFIRST, SPI_MODE0);
