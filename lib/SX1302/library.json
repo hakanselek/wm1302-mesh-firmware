@@ -1,0 +1,9 @@
+{
+  "name": "SX1302",
+  "version": "0.1.0",
+  "frameworks": "arduino",
+  "platforms": "espressif32",
+  "build": {
+    "flags": "-DWM1302_ESP32 -Wframe-larger-than=4096"
+  }
+}

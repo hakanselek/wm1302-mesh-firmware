@@ -1,4 +1,7 @@
 #include "RadioInterface.h"
+#ifdef USE_SX1302
+#include "SX1302Interface.h"
+#endif
 #include "Channels.h"
 #include "DisplayFormatters.h"
 #include "LLCC68Interface.h"
@@ -384,6 +387,17 @@ extern SPIClass SPI1;
 std::unique_ptr<RadioInterface> initLoRa()
 {
     std::unique_ptr<RadioInterface> rIf = nullptr;
+#ifdef USE_SX1302
+    rIf.reset(new SX1302Interface());
+    if (!rIf->init()) {
+        LOG_ERROR("SX1302 initialization failed");
+        rIf.reset();
+    } else {
+        radioType = SX1302_RADIO;
+    }
+    return rIf;
+#endif
+
 
 #if ARCH_PORTDUINO
     SPISettings loraSpiSettings(portduino_config.spiSpeed, MSBFIRST, SPI_MODE0);
